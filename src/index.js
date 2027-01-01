@@ -113,10 +113,11 @@ async function requireAuth(request, env) {
 }
 
 // Optional lock for the MCP endpoint. Unset means public, as before.
-function requireMcpAccess(request, env) {
-  const expected = env?.MCP_ACCESS_TOKEN;
+export function requireMcpAccess(request, env) {
+  const rawExpected = env?.MCP_ACCESS_TOKEN;
+  const expected = rawExpected == null ? "" : String(rawExpected).trim();
   if (!expected) return null;
-  if (String(expected).startsWith("replace-with-")) {
+  if (expected.startsWith("replace-with-")) {
     return jsonResp({ error: "MCP_ACCESS_TOKEN is still set to a placeholder on mcp-core." }, 503);
   }
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(.+)$/i);
@@ -142,34 +143,158 @@ function slugify(s) {
   return String(s || "market").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "market";
 }
 
-function assertSafeHttpsUrl(rawUrl) {
+const STRIPPED_PROXY_HEADERS = [
+  "cookie",
+  "authorization",
+  "proxy-authorization",
+  "cf-access-jwt-assertion",
+  "cf-access-authenticated-user-email",
+  "host",
+];
+
+export function buildExternalProxyHeaders(sourceHeaders, publicOrigin) {
+  const headers = new Headers(sourceHeaders);
+  for (const name of STRIPPED_PROXY_HEADERS) headers.delete(name);
+  headers.set("X-Forwarded-Origin", publicOrigin);
+  return headers;
+}
+
+function parseIpv4Octets(hostname) {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return null;
+  const octets = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return octets;
+}
+
+function expandIpv6Hextets(hostname) {
+  if (!hostname.startsWith("[") || !hostname.endsWith("]")) return null;
+  let addr = hostname.slice(1, -1).toLowerCase();
+  const zoneIdx = addr.indexOf("%");
+  if (zoneIdx !== -1) addr = addr.slice(0, zoneIdx);
+
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:192.168.1.1) into two hextets.
+  const lastColon = addr.lastIndexOf(":");
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes(".")) {
+    const v4 = parseIpv4Octets(addr.slice(lastColon + 1));
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dbl = addr.split("::");
+  if (dbl.length > 2) return null;
+  const left = dbl[0] ? dbl[0].split(":") : [];
+  const right = dbl.length === 2 && dbl[1] ? dbl[1].split(":") : [];
+  if (dbl.length === 1 && left.length !== 8) return null;
+  const missing = 8 - (left.length + right.length);
+  if (dbl.length === 2 && missing < 1) return null;
+  const full = dbl.length === 2 ? [...left, ...Array(missing).fill("0"), ...right] : left;
+  if (full.length !== 8) return null;
+
+  const hextets = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    hextets.push(parseInt(part, 16));
+  }
+  return hextets;
+}
+
+function isIpv4PrivateOrLocal(octets) {
+  const [a, b] = octets;
+  return (
+    a === 0 ||                               // 0.0.0.0/8 (unspecified/this-network)
+    a === 10 ||                              // 10.0.0.0/8 (RFC1918)
+    (a === 100 && b >= 64 && b <= 127) ||    // 100.64.0.0/10 (CGNAT)
+    a === 127 ||                             // 127.0.0.0/8 (loopback)
+    (a === 169 && b === 254) ||              // 169.254.0.0/16 (link-local / metadata)
+    (a === 172 && b >= 16 && b <= 31) ||     // 172.16.0.0/12 (RFC1918)
+    (a === 192 && b === 168)                 // 192.168.0.0/16 (RFC1918)
+  );
+}
+
+function isIpv4AlwaysBlocked(octets) {
+  const [a, b] = octets;
+  return (
+    a === 0 ||                 // 0.0.0.0/8 (unspecified/this-network)
+    (a === 169 && b === 254)   // 169.254.0.0/16 (link-local / cloud metadata)
+  );
+}
+
+function unwrapMappedIpv4(hextets) {
+  if (
+    hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
+    hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff
+  ) {
+    return [hextets[6] >> 8, hextets[6] & 0xff, hextets[7] >> 8, hextets[7] & 0xff];
+  }
+  return null;
+}
+
+function isIpv6PrivateOrLocal(hextets) {
+  const allZero = hextets.every((x) => x === 0);
+  if (allZero) return true; // ::
+  const isLoopback = hextets.slice(0, 7).every((x) => x === 0) && hextets[7] === 1;
+  if (isLoopback) return true; // ::1
+  if ((hextets[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 (ULA)
+  if ((hextets[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+  const mappedV4 = unwrapMappedIpv4(hextets);
+  if (mappedV4) return isIpv4PrivateOrLocal(mappedV4);
+  return false;
+}
+
+function isIpv6AlwaysBlocked(hextets) {
+  const allZero = hextets.every((x) => x === 0);
+  if (allZero) return true; // ::
+  if ((hextets[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+  const mappedV4 = unwrapMappedIpv4(hextets);
+  if (mappedV4) return isIpv4AlwaysBlocked(mappedV4);
+  return false;
+}
+
+export function assertSafeHttpsUrl(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || "").trim()); } catch { throw new Error("Invalid URL."); }
   if (u.protocol !== "https:") throw new Error("Only https:// URLs are allowed.");
-  const h = u.hostname.toLowerCase();
-  if (
-    h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") ||
-    /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) ||
-    /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(h) || h === "[::1]"
-  ) {
+  const h = u.hostname.toLowerCase().replace(/\.+$/, "");
+  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) {
+    throw new Error("Private or local network URLs are not allowed.");
+  }
+  const v4 = parseIpv4Octets(h);
+  if (v4 && isIpv4PrivateOrLocal(v4)) {
+    throw new Error("Private or local network URLs are not allowed.");
+  }
+  const v6 = expandIpv6Hextets(h);
+  if (v6 && isIpv6PrivateOrLocal(v6)) {
     throw new Error("Private or local network URLs are not allowed.");
   }
   return u.toString();
 }
 
 // Plugin URLs only. Self-hosters can opt in to http:// and private addresses with
-// ALLOW_PRIVATE_PLUGINS=true. Link-local addresses (cloud metadata) stay blocked.
-// Marketplace feeds always go through assertSafeHttpsUrl.
-function assertPluginUrl(rawUrl, env) {
+// ALLOW_PRIVATE_PLUGINS=true. Unspecified (0.0.0.0/8, [::]) and link-local addresses
+// (cloud metadata) stay blocked. Marketplace feeds always go through assertSafeHttpsUrl.
+export function assertPluginUrl(rawUrl, env) {
   if (env?.ALLOW_PRIVATE_PLUGINS !== "true") return assertSafeHttpsUrl(rawUrl);
   let u;
   try { u = new URL(String(rawUrl || "").trim()); } catch { throw new Error("Invalid URL."); }
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     throw new Error("Only http:// and https:// plugin URLs are allowed.");
   }
-  const h = u.hostname.toLowerCase();
-  if (/^169\.254\./.test(h) || /^\[fe[89ab]/.test(h) || /^\[::ffff:a9fe:/.test(h)) {
-    throw new Error("Link-local URLs are not allowed.");
+  const h = u.hostname.toLowerCase().replace(/\.+$/, "");
+  const v4 = parseIpv4Octets(h);
+  if (v4 && isIpv4AlwaysBlocked(v4)) {
+    throw new Error("Unspecified or link-local URLs are not allowed.");
+  }
+  const v6 = expandIpv6Hextets(h);
+  if (v6 && isIpv6AlwaysBlocked(v6)) {
+    throw new Error("Unspecified or link-local URLs are not allowed.");
   }
   return u.toString();
 }
@@ -264,7 +389,7 @@ function normalizeMarketPlugins(rawPlugins, marketId, marketName) {
 
 async function importOrSyncMarket(env, { url, name, market_id }) {
   const safeUrl = assertSafeHttpsUrl(url);
-  const resp = await fetch(safeUrl, { headers: { Accept: "application/json" } });
+  const resp = await fetch(safeUrl, { headers: { Accept: "application/json" }, redirect: "manual" });
   if (!resp.ok) throw new Error(`Market fetch failed (HTTP ${resp.status}) at ${safeUrl}`);
   const data = await resp.json();
   const rawPlugins = Array.isArray(data) ? data : data?.plugins;
@@ -461,7 +586,7 @@ async function upsertPlugin(env, manifest) {
 
 async function discoverHttpsPlugin(env, rawUrl) {
   const base = assertPluginUrl(rawUrl, env).replace(/\/+$/, "");
-  const resp = await fetch(base + "/.well-known/mcp-plugin.json");
+  const resp = await fetch(base + "/.well-known/mcp-plugin.json", { redirect: "manual" });
   if (!resp.ok) throw new Error(`Discovery failed (${resp.status}) at ${base}/.well-known/mcp-plugin.json`);
   const manifest = await resp.json();
   if (!manifest?.plugin_id || !manifest?.version || !manifest?.deployed_at) {
@@ -796,9 +921,17 @@ export default {
       if (p.status !== "healthy" || !p.base_url) continue;
       if (p.http_prefixes.some((pre) => pathname === pre || pathname.startsWith(pre.endsWith("/") ? pre : pre + "/"))) {
         const target = new URL(pathname + url.search, p.base_url);
-        const headers = new Headers(request.headers);
-        headers.set("X-Forwarded-Origin", url.origin);
-        const resp = await fetch(new Request(target.toString(), { method: request.method, headers, body: request.body }));
+        const isExternalHttps = p.transport === "https";
+        let headers;
+        if (isExternalHttps) {
+          headers = buildExternalProxyHeaders(request.headers, url.origin);
+        } else {
+          headers = new Headers(request.headers);
+          headers.set("X-Forwarded-Origin", url.origin);
+        }
+        const fetchInit = { method: request.method, headers, body: request.body };
+        if (isExternalHttps) fetchInit.redirect = "manual";
+        const resp = await fetch(new Request(target.toString(), fetchInit));
         if (ctx?.waitUntil) ctx.waitUntil(checkPassiveDrift(env, p, resp));
         return resp;
       }
