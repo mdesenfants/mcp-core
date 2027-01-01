@@ -4,3 +4,7 @@
 #   DELETE /registry/plugins/:plugin_id
 # Generate with: openssl rand -hex 24
 PLUGIN_REGISTER_TOKEN="replace-with-a-random-48-hex-char-secret"
+
+# Optional, for self-hosting: allow plugin URLs that use http:// or a private address.
+# Marketplace feeds must still be public https:// URLs. Off unless set to "true".
+# ALLOW_PRIVATE_PLUGINS="true"

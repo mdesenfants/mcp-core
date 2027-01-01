@@ -1,5 +1,5 @@
 // ============================================================================
-// mcp-core (v3.2.0)
+// mcp-core (v3.3.0)
 // Pluggable, auto-discoverable Cloudflare Workers MCP Core router with:
 //   - D1 plugin registry (mcp_plugins + catalog_meta)
 //   - Authenticated UI Marketplace (/marketplace) with built-in + custom markets
@@ -19,7 +19,7 @@ const SESSION_TTL_SEC = 86400 * 7;
 function getRouterInfo(env) {
   return {
     name: "mcp-core",
-    version: env?.CORE_VERSION || "3.2.0",
+    version: env?.CORE_VERSION || "3.3.0",
     deployed_at: env?.CORE_DEPLOYED_AT || BOOT_TIME,
     protocol: "mcp-pluggable-v1",
   };
@@ -141,6 +141,23 @@ function assertSafeHttpsUrl(rawUrl) {
     /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(h) || h === "[::1]"
   ) {
     throw new Error("Private or local network URLs are not allowed.");
+  }
+  return u.toString();
+}
+
+// Plugin URLs only. Self-hosters can opt in to http:// and private addresses with
+// ALLOW_PRIVATE_PLUGINS=true. Link-local addresses (cloud metadata) stay blocked.
+// Marketplace feeds always go through assertSafeHttpsUrl.
+function assertPluginUrl(rawUrl, env) {
+  if (env?.ALLOW_PRIVATE_PLUGINS !== "true") return assertSafeHttpsUrl(rawUrl);
+  let u;
+  try { u = new URL(String(rawUrl || "").trim()); } catch { throw new Error("Invalid URL."); }
+  if (u.protocol !== "https:" && u.protocol !== "http:") {
+    throw new Error("Only http:// and https:// plugin URLs are allowed.");
+  }
+  const h = u.hostname.toLowerCase();
+  if (/^169\.254\./.test(h) || /^\[fe[89ab]/.test(h) || /^\[::ffff:a9fe:/.test(h)) {
+    throw new Error("Link-local URLs are not allowed.");
   }
   return u.toString();
 }
@@ -363,7 +380,7 @@ async function upsertPlugin(env, manifest) {
   const transport = manifest.transport || "https";
   let baseUrl = manifest.base_url ? String(manifest.base_url).replace(/\/+$/, "") : null;
   if (transport === "https") {
-    baseUrl = assertSafeHttpsUrl(baseUrl).replace(/\/+$/, "");
+    baseUrl = assertPluginUrl(baseUrl, env).replace(/\/+$/, "");
   }
 
   const now = new Date().toISOString();
@@ -431,7 +448,7 @@ async function upsertPlugin(env, manifest) {
 }
 
 async function discoverHttpsPlugin(env, rawUrl) {
-  const base = assertSafeHttpsUrl(rawUrl).replace(/\/+$/, "");
+  const base = assertPluginUrl(rawUrl, env).replace(/\/+$/, "");
   const resp = await fetch(base + "/.well-known/mcp-plugin.json");
   if (!resp.ok) throw new Error(`Discovery failed (${resp.status}) at ${base}/.well-known/mcp-plugin.json`);
   const manifest = await resp.json();

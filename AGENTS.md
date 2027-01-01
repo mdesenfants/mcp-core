@@ -149,6 +149,7 @@ mcp-plugin-<name>/
 ## 5. Security & Code Quality Guardrails
 
 - **Fail-closed authentication:** Never fall back to unauthenticated access when `PLUGIN_REGISTER_TOKEN` is unset or still set to a placeholder (`replace-with-*`). Return HTTP `503`.
+- **Private plugin URLs are opt-in:** Plugin URLs must be public `https://` unless `ALLOW_PRIVATE_PLUGINS=true`, which allows `http://` and private addresses for self-hosted plugins. It never applies to marketplace feeds, and link-local addresses stay blocked.
 - **Constant-time verification:** Always use `timingSafeEqual` for Bearer tokens and HMAC-SHA256 session cookies (`HttpOnly; Secure; SameSite=Strict`).
 - **No `eval` / `new Function`:** Write recursive-descent parsers for math, JQL, or expression evaluation.
 - **No personal data or hardcoded domains:** Never commit real emails, private domains, API keys, or personal names in public templates or seed migrations.
