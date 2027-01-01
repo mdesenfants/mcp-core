@@ -152,6 +152,7 @@ mcp-plugin-<name>/
 - **Private plugin URLs are opt-in:** Plugin URLs must be public `https://` unless `ALLOW_PRIVATE_PLUGINS=true`, which allows `http://` and private addresses for self-hosted plugins. It never applies to marketplace feeds, and link-local addresses stay blocked.
 - **Constant-time verification:** Always use `timingSafeEqual` for Bearer tokens and HMAC-SHA256 session cookies (`HttpOnly; Secure; SameSite=Strict`).
 - **No `eval` / `new Function`:** Write recursive-descent parsers for math, JQL, or expression evaluation.
+- **Optional MCP lock:** When `MCP_ACCESS_TOKEN` is set, `/mcp` and `/edge/mcp` require it as a Bearer token. It is separate from `PLUGIN_REGISTER_TOKEN`, so MCP clients never hold the admin secret.
 - **No personal data or hardcoded domains:** Never commit real emails, private domains, API keys, or personal names in public templates or seed migrations.
 - **Standalone compatibility:** Every plugin's `POST /mcp` must handle `initialize`, `ping`, `tools/list`, and `tools/call` cleanly even when not connected to `mcp-core`.
 

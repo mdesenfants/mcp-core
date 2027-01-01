@@ -112,6 +112,18 @@ async function requireAuth(request, env) {
   return null;
 }
 
+// Optional lock for the MCP endpoint. Unset means public, as before.
+function requireMcpAccess(request, env) {
+  const expected = env?.MCP_ACCESS_TOKEN;
+  if (!expected) return null;
+  if (String(expected).startsWith("replace-with-")) {
+    return jsonResp({ error: "MCP_ACCESS_TOKEN is still set to a placeholder on mcp-core." }, 503);
+  }
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(.+)$/i);
+  if (match && timingSafeEqual(match[1].trim(), expected)) return null;
+  return jsonResp({ error: "Unauthorized: valid MCP access token required." }, 401, { "WWW-Authenticate": "Bearer" });
+}
+
 function parseSemver(v) {
   const m = String(v || "0.0.0").match(/^(\d+)\.(\d+)\.(\d+)/);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
@@ -773,6 +785,8 @@ export default {
     }
 
     if (pathname === "/mcp" || pathname === "/edge/mcp") {
+      const accessErr = requireMcpAccess(request, env);
+      if (accessErr) return accessErr;
       if (request.method === "POST") return handleMcpPost(request, env, ctx);
       return new Response("Method Not Allowed", { status: 405 });
     }

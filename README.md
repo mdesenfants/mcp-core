@@ -76,7 +76,7 @@ Each plugin can run standalone or register with `mcp-core`.
 | :--- | :---: | :--- |
 | `GET /` · `GET /marketplace` | Session Cookie | Marketplace UI for browsing, deploying, connecting, and importing |
 | `POST /marketplace/login` · `/logout` | Token / Cookie | Exchanges `PLUGIN_REGISTER_TOKEN` for an `HttpOnly` cookie |
-| `POST /mcp` | Public / Access | MCP JSON-RPC 2.0 (`core_catalog`, `core_directory`, plugin tools) |
+| `POST /mcp` | Public, or Bearer if `MCP_ACCESS_TOKEN` is set | MCP JSON-RPC 2.0 (`core_catalog`, `core_directory`, plugin tools) |
 | `GET /.well-known/mcp-catalog.json` | Public | Registered plugins and `catalog_version` |
 | `GET /registry/directory` | Public | JSON plugin list (`?category=`, `?include_markets=true`) |
 | `GET /POST /registry/markets` | Bearer / Session | List or import `mcp-market-v1` feeds (`https://` only) |

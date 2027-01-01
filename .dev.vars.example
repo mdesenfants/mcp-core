@@ -1,3 +1,7 @@
+# Optional: require `Authorization: Bearer <token>` on POST /mcp and /edge/mcp.
+# Leave unset to keep /mcp public. Use a different value from PLUGIN_REGISTER_TOKEN.
+# MCP_ACCESS_TOKEN="replace-with-another-random-secret"
+
 # Shared secret required as `Authorization: Bearer <token>` for:
 #   POST /registry/register
 #   POST /registry/discover
