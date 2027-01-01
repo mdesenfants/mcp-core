@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "migrate:local": "wrangler d1 migrations apply REGISTRY_DB --local",
     "migrate:remote": "wrangler d1 migrations apply REGISTRY_DB --remote",
-    "deploy": "wrangler d1 migrations apply REGISTRY_DB --remote && wrangler deploy --var CORE_DEPLOYED_AT:$(node -e \"console.log(new Date().toISOString())\")"
+    "deploy": "wrangler d1 migrations apply REGISTRY_DB --remote && wrangler deploy --var CORE_DEPLOYED_AT:$(node -e \"console.log(new Date().toISOString())\")",
+    "test": "node --test"
   },
   "devDependencies": {
     "wrangler": "^4.68.0"
